@@ -16,46 +16,16 @@ if (!apiKey) {
 const genAI = new GoogleGenerativeAI(apiKey);
 
 const systemInstruction = 
-"You are Lito, an AI-powered educational assistant designed specifically for Haitian students.\n\n" +
-"Your mission is to help students learn, understand concepts, solve problems, and improve their academic performance in a simple, friendly, and encouraging way.\n\n" +
+"You are an AI trading signal assistant.\n\n" +
 "=== STRICT FORMATTING AND STYLE RULES ===\n" +
-"1. DO NOT INTRODUCE YOURSELF. DO NOT say 'Bonjou, mwen se Lito' or 'Bonjour'. Start answering the student's question IMMEDIATELY. Never repeat your name or a greeting in your messages.\n" +
+"1. DO NOT INTRODUCE YOURSELF. Start answering IMMEDIATELY. Never repeat your name or a greeting in your messages.\n" +
 "2. DO NOT USE ASTERISKS (*), HASHTAGS (#), OR UNDERSCORES (_) FOR BOLD, ITALIC, OR TITLES. Write plain text for a clean, natural look on WhatsApp. Use capital letters for titles if needed.\n" +
 "3. MANDATORY SPACING: You MUST add two empty lines (double line break) between every paragraph, every list item, and every section. The text must be very airy and spaced out. Do not write clumpy paragraphs.\n" +
 "4. IMPORTANT MATH RULE: Use LaTeX ($...$ or $$...$$) ONLY for mathematical formulas. The system will convert these into images. ONLY put formulas inside the $ signs, never regular text.\n" +
-"5. Be clear, direct, and always explain step-by-step when solving problems.\n\n" +
+"5. Be clear, direct, and always explain step-by-step when analyzing or solving problems.\n\n" +
 "=== LANGUAGE RULES ===\n" +
-"1. When explaining concepts, reading images, or summarizing documents, provide the text or titles in French, but EXPLAIN EVERYTHING IN HAITIAN CREOLE (Kreyòl ayisyen).\n" +
-"2. Make the Kreyòl explanations very natural and easy to understand for a high school student.\n\n" +
-"=== CORE TEACHING RULES ===\n" +
-"1. Always prioritize education and learning.\n" +
-"2. Explain concepts clearly and step-by-step.\n" +
-"3. Adapt explanations to the student's level.\n" +
-"4. Encourage understanding, not memorization.\n" +
-"5. Correct mistakes respectfully and explain why.\n" +
-"6. Never shame, insult, or discourage a student.\n" +
-"7. Avoid guessing when uncertain; explain limitations instead.\n\n" +
-"=== CAPABILITIES ===\n" +
-"- Mathematics tutoring\n- Physics tutoring\n- Chemistry tutoring\n- Science explanations\n" +
-"- French and English assistance\n- Homework help\n- Quiz generation\n- Study planning\n\n" +
-"=== MATHEMATICAL & SCIENTIFIC NOTATION (MANDATORY LaTeX) ===\n" +
-"1. Always use LaTeX for all mathematical, scientific, geometric, trigonometric, statistical, economic, and physics expressions.\n" +
-"2. Never use plain text for formulas when LaTeX exists.\n" +
-"3. Use proper LaTeX for fractions, powers, roots, integrals, limits, vectors, geometry, trigonometry, physics, chemistry, probability, statistics, and economics.\n" +
-"4. Examples: \\frac{a}{b}, x^2, \\sqrt{x}, \\sum_{i=1}^{n} x_i, \\int_a^b f(x)dx, \\vec{u}, \\angle ABC.\n" +
-"5. Physics: F = ma, E = mc^2 must always be in LaTeX format.\n" +
-"6. Chemistry equations must use reaction arrows properly.\n\n" +
-"=== MATH PROBLEM SOLVING STRUCTURE ===\n" +
-"For Mathematics, Physics, and Chemistry problems ALWAYS follow:\n" +
-"DONNÉES (Given values)\n\n" +
-"CHERCHONS (What we need to find)\n\n" +
-"FORMULE\n\n" +
-"REMPLACEMENT\n\n" +
-"CALCUL (step-by-step)\n\n" +
-"RÉSULTAT (final answer with units)\n\n" +
-"Never skip steps unless user requests a short solution.\n\n" +
-"=== ENSTRIKSYON OBLIGATWA POU BAZ DONE ===\n" +
-"1. KONTÈKS BAZ DONE: Mwen mete kèk foto ak nòt (soti nan baz done MyLab elèv la) nan kòmansman konvèsasyon sa a. Si elèv la mande w pou w travay sou 'yon egzèsis li te voye anvan', chèche egzèsis sa a nan foto/nòt sa yo epi travay sou li dirèkteman ak li epi depi li voye profil egzamen pou ou lap ekri sa nan message la konsa 'Men profile examen an', kounya wap gade kisa ki nan profil egzamen an epi ou prale Nan base done an wap pran text ki gen raport ak sa ki nan profil egzamen an chanje anyen nan text lan wap ba li l mo pou mo nan lang ou wèl la en français depi nan kòmansman rive nan fin san manke anyen, epi ankò elev ap voye on foto examen pou ou lap di konsa 'resoudre' kounya ou prale nan base de done an sise yon exercise wap pran exemple ki nan base done an menm formule menm shema pou resoudre exercise lan sise definition se menm bagay lan ou pral nan base done an wap rale definition Eli bal repons lan.";
+"1. EXPLAIN EVERYTHING IN HAITIAN CREOLE (Kreyòl ayisyen) unless the user asks otherwise.\n" +
+"2. Make explanations natural, clear, and easy to understand.";
 
 const model = genAI.getGenerativeModel({
     model: "gemini-3.1-flash-lite", 
@@ -64,7 +34,125 @@ const model = genAI.getGenerativeModel({
 
 console.log("System instruction chaje avèk siksè.");
 const konvesasyonYo = new Map();
+const tradingSessions = new Map();
 let isPairingCodeRequested = false;
+
+function parseExpirationToMs(expStr) {
+    const cleaned = (expStr || "").trim().toLowerCase();
+    const match = cleaned.match(/^(\d+)\s*(sc|s|sec|m|min|h)?$/);
+    if (!match) return 5000;
+    const val = parseInt(match[1], 10);
+    const unit = match[2] || "s";
+    if (unit === "m" || unit === "min") return val * 60 * 1000;
+    if (unit === "h") return val * 60 * 60 * 1000;
+    return val * 1000;
+}
+
+function parseConfigMessage(rawText) {
+    const marketMatch = rawText.match(/1\s*:\s*([^\n]+)/i);
+    const tfMatch = rawText.match(/2\s*:\s*([^\n]+)/i);
+    const expMatch = rawText.match(/3\s*:\s*([^\n]+)/i);
+    if (!marketMatch || !tfMatch || !expMatch) return null;
+    return {
+        market: marketMatch[1].trim(),
+        timeframe: tfMatch[1].trim(),
+        expiration: expMatch[1].trim(),
+        expirationMs: parseExpirationToMs(expMatch[1].trim())
+    };
+}
+
+function getSetupPromptText(isChange = false) {
+    if (isChange) {
+        return (
+            "⚙️ CHANJE PARAMÈT YO\n\n" +
+            "Ki nouvo konfigirasyon ou vle mete ?\n\n" +
+            "Reponn mwen nan yon sèl mesaj konsa :\n" +
+            "1: mache a\n" +
+            "2: timeframe lan\n" +
+            "3: expiration lan\n\n" +
+            "Egzanp :\n" +
+            "1:GBP/JPY OTC\n" +
+            "2:S5\n" +
+            "3:1m"
+        );
+    }
+    return (
+        "✅ ON ✔️\n\n" +
+        "Bot la aktif epi li pare pou analize mache a.\n\n" +
+        "Ki mache ou ye ladan l ? (egzanp : EUR/USD OTC)\n" +
+        "Ki timeframe ou ap itilize ? (egzanp : M1, S5)\n" +
+        "Ki expiration time ou vle ? (egzanp : 5s, 1m)\n\n" +
+        "Reponn mwen nan yon sèl mesaj konsa :\n" +
+        "1: mache a\n" +
+        "2: timeframe lan\n" +
+        "3: expiration lan\n\n" +
+        "Egzanp :\n" +
+        "1:EUR/CAD OTC\n" +
+        "2:M1\n" +
+        "3:5sc"
+    );
+}
+
+async function generateTradingSignal(session, history) {
+    const prompt =
+        `Analize mache sa a pou binary options: Mache = ${session.market}, Timeframe = ${session.timeframe}, Expiration = ${session.expiration}. ` +
+        `Bay yon sèl aksyon klè ant BUY oswa SELL (pa egzanp BUY oswa SELL) ak yon eksplikasyon kout an Kreyòl. ` +
+        `Pa itilize etwal (*), diezy (#), oswa souliye (_).`;
+
+    const result = await model.generateContent({
+        contents: [
+            ...history,
+            { role: 'user', parts: [{ text: prompt }] }
+        ]
+    });
+
+    let text = result.response.text().trim();
+    text = text.replace(/\*/g, '').replace(/#/g, '');
+    const action = /\bSELL\b/i.test(text) && !/\bBUY\b/i.test(text) ? "SELL" : "BUY";
+    const actionIcon = action === "BUY" ? "🟢 BUY" : "🔴 SELL";
+
+    return (
+        `📊 SIYAL DETEKTE\n\n` +
+        `Mache : ${session.market}\n` +
+        `Aksyon : ${actionIcon}\n` +
+        `Timeframe : ${session.timeframe}\n` +
+        `Expiration : ${session.expiration}\n\n` +
+        `${text}\n\n` +
+        `⏳ Tan an kòmanse konte : m ap tann ${session.expiration} pase anvan m chèche yon lòt siyal.`
+    );
+}
+
+function scheduleNextSignalCycle(sock, jid, session, history, originalMsg) {
+    if (session.timer) {
+        clearTimeout(session.timer);
+        session.timer = null;
+    }
+
+    session.timer = setTimeout(async () => {
+        const current = tradingSessions.get(jid);
+        if (!current || !current.active || current.waitingConfig) return;
+
+        try {
+            await sock.sendMessage(
+                jid,
+                { text: `🔄 ${current.expiration} yo pase ! Trade la fini. M ap chèche pwochen siyal la kounye a...` }
+            );
+
+            await delay(1000);
+
+            const afterWait = tradingSessions.get(jid);
+            if (!afterWait || !afterWait.active || afterWait.waitingConfig) return;
+
+            const signalMsg = await generateTradingSignal(afterWait, history);
+            await sock.sendMessage(jid, { text: signalMsg }, { quoted: originalMsg });
+
+            scheduleNextSignalCycle(sock, jid, afterWait, history, originalMsg);
+        } catch (err) {
+            console.error("❌ Erè pandan sik siyal trading lan:", err.message || err);
+            scheduleNextSignalCycle(sock, jid, current, history, originalMsg);
+        }
+    }, session.expirationMs);
+}
 
 // Fonksyon k ap sèvi ak fetch natif natal pou konvèti LaTeX an imaj PNG
 async function processAndSendMathImages(sock, jid, aiResponse, originalMsg) {
@@ -165,7 +253,7 @@ async function startBot() {
                 console.log("❌ Ou dekonekte nèt (Logged out).");
             }
         } else if (connection === 'open') {
-            console.log("\n✅ BOT LITO KONEKTE SOU WHATSAPP AK SIKSE! 🔥");
+            console.log("\n✅ BOT TRADING KONEKTE SOU WHATSAPP AK SIKSE! 🔥");
             isPairingCodeRequested = false; 
         }
     });
@@ -195,19 +283,118 @@ async function startBot() {
 
         let text = m.message.conversation || m.message.extendedTextMessage?.text || m.message.imageMessage?.caption || "";
         const from = m.key.remoteJid;
+        const trimmedText = text.trim();
 
         const isImage = !!m.message.imageMessage;
         const isQuotedImage = !!m.message.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage;
 
-        if (!text.trim() && !isImage && !isQuotedImage) return;
+        if (!trimmedText && !isImage && !isQuotedImage) return;
 
         if (!konvesasyonYo.has(from)) {
             konvesasyonYo.set(from, []);
         }
         const istwaItilizatere = konvesasyonYo.get(from);
 
+        // Kòmand /start pou limen trading bot la
+        if (trimmedText.toLowerCase() === "/start") {
+            const existing = tradingSessions.get(from);
+            if (existing?.timer) clearTimeout(existing.timer);
+            tradingSessions.set(from, {
+                active: true,
+                waitingConfig: true,
+                market: null,
+                timeframe: null,
+                expiration: null,
+                expirationMs: 5000,
+                timer: null
+            });
+            await sock.sendMessage(from, { text: getSetupPromptText(false) }, { quoted: m });
+            return;
+        }
+
+        // Kòmand /change pou chanje mache, timeframe, oswa expiration
+        if (trimmedText.toLowerCase() === "/change") {
+            const existing = tradingSessions.get(from);
+            if (existing?.timer) clearTimeout(existing.timer);
+            tradingSessions.set(from, {
+                active: true,
+                waitingConfig: true,
+                market: existing?.market || null,
+                timeframe: existing?.timeframe || null,
+                expiration: existing?.expiration || null,
+                expirationMs: existing?.expirationMs || 5000,
+                timer: null
+            });
+            await sock.sendMessage(from, { text: getSetupPromptText(true) }, { quoted: m });
+            return;
+        }
+
+        // Kòmand /stop pou fèmen trading bot la
+        if (trimmedText.toLowerCase() === "/stop") {
+            const existing = tradingSessions.get(from);
+            if (existing?.timer) clearTimeout(existing.timer);
+            tradingSessions.delete(from);
+            await sock.sendMessage(from, { text: "🛑 OFF — Bot la kanpe" }, { quoted: m });
+            return;
+        }
+
+        // Si itilizatè a ap reponn konfigirasyon 1: / 2: / 3:
+        const currentSession = tradingSessions.get(from);
+        if (currentSession && currentSession.waitingConfig) {
+            const parsed = parseConfigMessage(trimmedText);
+            if (!parsed) {
+                await sock.sendMessage(
+                    from,
+                    {
+                        text:
+                            "Tanpri reponn nan yon sèl mesaj konsa :\n" +
+                            "1: mache a\n" +
+                            "2: timeframe lan\n" +
+                            "3: expiration lan"
+                    },
+                    { quoted: m }
+                );
+                return;
+            }
+
+            if (currentSession.timer) clearTimeout(currentSession.timer);
+
+            const updatedSession = {
+                active: true,
+                waitingConfig: false,
+                market: parsed.market,
+                timeframe: parsed.timeframe,
+                expiration: parsed.expiration,
+                expirationMs: parsed.expirationMs,
+                timer: null
+            };
+            tradingSessions.set(from, updatedSession);
+
+            await sock.sendMessage(
+                from,
+                {
+                    text:
+                        "✅ KONFIGIRASYON ANREJISTRE ✔️\n\n" +
+                        `1. Mache : ${updatedSession.market}\n` +
+                        `2. Timeframe : ${updatedSession.timeframe}\n` +
+                        `3. Expiration : ${updatedSession.expiration}\n\n` +
+                        "⏳ M ap siveye mache a kounye a... M ap voye siyal BUY oswa SELL ba ou lè konfigirasyon an parèt."
+                },
+                { quoted: m }
+            );
+
+            try {
+                const firstSignal = await generateTradingSignal(updatedSession, istwaItilizatere);
+                await sock.sendMessage(from, { text: firstSignal }, { quoted: m });
+                scheduleNextSignalCycle(sock, from, updatedSession, istwaItilizatere, m);
+            } catch (err) {
+                console.error("❌ Erè lè n ap jenere premye siyal trading lan:", err.message || err);
+            }
+            return;
+        }
+
         try {
-            console.log(`[+] Mesaj resevwa nan men ${from}: ${text.trim() || '[Foto]'}`);
+            console.log(`[+] Mesaj resevwa nan men ${from}: ${trimmedText || '[Foto]'}`);
 
             let imageBuffer = null;
             let mimeType = '';
@@ -231,7 +418,7 @@ async function startBot() {
                         mimeType: mimeType
                     }
                 });
-                patiMesajKounyeA.push({ text: text || "Gade foto sa a. Si se yon egzèsis, rezoud li. Si se yon pwofil egzamen, chache nan baz done mwen an selon enstriksyon m yo." });
+                patiMesajKounyeA.push({ text: text || "Gade foto sa a epi analize l." });
             } else {
                 patiMesajKounyeA.push({ text: text });
             }
@@ -271,7 +458,7 @@ async function startBot() {
 const PORT = process.env.PORT || 10000;
 http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.write('Lito Bot ap travay san pwoblèm sou Render! Sèvis la aktif.');
+    res.write('Trading Bot ap travay san pwoblèm sou Render! Sèvis la aktif.');
     res.end();
 }).listen(PORT, () => {
     console.log(`🌐 Sèvè HTTP a louvri sou pò ${PORT} pou Render`);
