@@ -36,6 +36,18 @@ console.log("System instruction chaje avèk siksè.");
 const konvesasyonYo = new Map();
 const tradingSessions = new Map();
 let isPairingCodeRequested = false;
+let isStartingBot = false;
+let reconnectTimeout = null;
+
+function scheduleReconnect(ms) {
+    if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+    }
+    reconnectTimeout = setTimeout(() => {
+        reconnectTimeout = null;
+        startBot();
+    }, ms);
+}
 
 function parseExpirationToMs(expStr) {
     const cleaned = (expStr || "").trim().toLowerCase();
@@ -213,246 +225,267 @@ async function processAndSendMathImages(sock, jid, aiResponse, originalMsg) {
     }
 }
 
+async function requestPairingCodeSafe(sock, phoneNumber) {
+    if (isPairingCodeRequested || !phoneNumber || sock.authState?.creds?.registered) return;
+    isPairingCodeRequested = true;
+    try {
+        await delay(3000);
+        console.log(`\n🔄 N ap mande WhatsApp kòd pairing lan pou nimewo: ${phoneNumber}...`);
+        const code = await sock.requestPairingCode(phoneNumber);
+        console.log(`\n========================================`);
+        console.log(`🔥 MEN KÒD POU LINK WHATSAPP LA: ${code} 🔥`);
+        console.log(`========================================\n`);
+        console.log(`(Tcheke kòd sa a nan 'Logs' Render yo pou w konekte Whatsapp ou)\n`);
+    } catch (err) {
+        console.log("❌ Erè lè n ap mande kòd la:", err.message || err);
+        isPairingCodeRequested = false;
+    }
+}
+
 async function startBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('sesyon_linklybot');
-    let phoneNumber = null;
+    if (isStartingBot) return;
+    isStartingBot = true;
 
-    if (!state.creds.registered) {
-        if (process.env.PHONE_NUMBER) {
-            phoneNumber = process.env.PHONE_NUMBER.replace(/[^0-9]/g, '');
-        } else {
-            console.log("❌ Ou dwe mete yon varyab PHONE_NUMBER sou Render!");
-            process.exit(1);
-        }
-    }
+    try {
+        const { state, saveCreds } = await useMultiFileAuthState('sesyon_linklybot');
+        let phoneNumber = null;
 
-    console.log("\n🔄 N ap lanse koneksyon an, tann yon ti moman...");
-
-    const sock = makeWASocket({
-        auth: state,
-        printQRInTerminal: false,
-        logger: pino({ level: "silent" }),
-        browser: Browsers.ubuntu('Chrome') 
-    });
-
-    sock.ev.on('connection.update', async (update) => {
-        const { connection, lastDisconnect } = update;
-
-        if (connection === 'close') {
-            const rezon = lastDisconnect?.error?.output?.statusCode;
-            console.log(`[-] Koneksyon fèmen (Kòd: ${rezon}).`);
-            
-            if (rezon === 405) {
-                console.log("⚠️ WHATSAPP BLOKE DEMANN NAN POU 10-15 MINIT (Erè 405). Bot la ap tann avan l eseye ankò...");
-                isPairingCodeRequested = false;
-                setTimeout(startBot, 30000);
-            } else if (rezon !== DisconnectReason.loggedOut) {
-                console.log("N ap rekonekte nan 5 segonn...");
-                setTimeout(startBot, 5000);
+        if (!state.creds.registered) {
+            if (process.env.PHONE_NUMBER) {
+                phoneNumber = process.env.PHONE_NUMBER.replace(/[^0-9]/g, '');
             } else {
-                console.log("❌ Ou dekonekte nèt (Logged out).");
+                console.log("❌ Ou dwe mete yon varyab PHONE_NUMBER sou Render!");
+                isStartingBot = false;
+                process.exit(1);
             }
-        } else if (connection === 'open') {
-            console.log("\n✅ BOT TRADING KONEKTE SOU WHATSAPP AK SIKSE! 🔥");
-            isPairingCodeRequested = false; 
-        }
-    });
-
-    if (!sock.authState.creds.registered && phoneNumber && !isPairingCodeRequested) {
-        await delay(5000);
-        try {
-            isPairingCodeRequested = true;
-            console.log(`\n🔄 N ap mande WhatsApp kòd pairing lan pou nimewo: ${phoneNumber}...`);
-            let code = await sock.requestPairingCode(phoneNumber);
-            console.log(`\n========================================`);
-            console.log(`🔥 MEN KÒD POU LINK WHATSAPP LA: ${code} 🔥`);
-            console.log(`========================================\n`);
-            console.log(`(Tcheke kòd sa a nan 'Logs' Render yo pou w konekte Whatsapp ou)\n`);
-        } catch (err) {
-            console.log("❌ Erè lè n ap mande kòd la:", err.message || err);
-            isPairingCodeRequested = false; 
-        }
-    }
-
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('messages.upsert', async ({ messages }) => {
-        const m = messages[0];
-        if (!m.message || m.key.fromMe) return;
-        if (m.key.remoteJid.endsWith('@g.us')) return;
-
-        let text = m.message.conversation || m.message.extendedTextMessage?.text || m.message.imageMessage?.caption || "";
-        const from = m.key.remoteJid;
-        const trimmedText = text.trim();
-
-        const isImage = !!m.message.imageMessage;
-        const isQuotedImage = !!m.message.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage;
-
-        if (!trimmedText && !isImage && !isQuotedImage) return;
-
-        if (!konvesasyonYo.has(from)) {
-            konvesasyonYo.set(from, []);
-        }
-        const istwaItilizatere = konvesasyonYo.get(from);
-
-        // Kòmand /start pou limen trading bot la
-        if (trimmedText.toLowerCase() === "/start") {
-            const existing = tradingSessions.get(from);
-            if (existing?.timer) clearTimeout(existing.timer);
-            tradingSessions.set(from, {
-                active: true,
-                waitingConfig: true,
-                market: null,
-                timeframe: null,
-                expiration: null,
-                expirationMs: 5000,
-                timer: null
-            });
-            await sock.sendMessage(from, { text: getSetupPromptText(false) }, { quoted: m });
-            return;
         }
 
-        // Kòmand /change pou chanje mache, timeframe, oswa expiration
-        if (trimmedText.toLowerCase() === "/change") {
-            const existing = tradingSessions.get(from);
-            if (existing?.timer) clearTimeout(existing.timer);
-            tradingSessions.set(from, {
-                active: true,
-                waitingConfig: true,
-                market: existing?.market || null,
-                timeframe: existing?.timeframe || null,
-                expiration: existing?.expiration || null,
-                expirationMs: existing?.expirationMs || 5000,
-                timer: null
-            });
-            await sock.sendMessage(from, { text: getSetupPromptText(true) }, { quoted: m });
-            return;
-        }
+        console.log("\n🔄 N ap lanse koneksyon an, tann yon ti moman...");
 
-        // Kòmand /stop pou fèmen trading bot la
-        if (trimmedText.toLowerCase() === "/stop") {
-            const existing = tradingSessions.get(from);
-            if (existing?.timer) clearTimeout(existing.timer);
-            tradingSessions.delete(from);
-            await sock.sendMessage(from, { text: "🛑 OFF — Bot la kanpe" }, { quoted: m });
-            return;
-        }
+        const sock = makeWASocket({
+            auth: state,
+            printQRInTerminal: false,
+            logger: pino({ level: "silent" }),
+            browser: Browsers.macOS('Safari'),
+            connectTimeoutMs: 60000,
+            defaultQueryTimeoutMs: 60000
+        });
 
-        // Si itilizatè a ap reponn konfigirasyon 1: / 2: / 3:
-        const currentSession = tradingSessions.get(from);
-        if (currentSession && currentSession.waitingConfig) {
-            const parsed = parseConfigMessage(trimmedText);
-            if (!parsed) {
+        let socketClosed = false;
+
+        sock.ev.on('connection.update', async (update) => {
+            const { connection, lastDisconnect, qr } = update;
+
+            if (qr && !sock.authState.creds.registered && phoneNumber && !socketClosed) {
+                await requestPairingCodeSafe(sock, phoneNumber);
+            }
+
+            if (connection === 'close') {
+                socketClosed = true;
+                isPairingCodeRequested = false;
+                const rezon = lastDisconnect?.error?.output?.statusCode;
+                console.log(`[-] Koneksyon fèmen (Kòd: ${rezon}).`);
+
+                if (rezon === 405) {
+                    console.log("⚠️ WHATSAPP BLOKE DEMANN NAN POU 10-15 MINIT (Erè 405). Bot la ap tann 60 segonn avan l eseye ankò...");
+                    scheduleReconnect(60000);
+                } else if (rezon !== DisconnectReason.loggedOut) {
+                    console.log("N ap rekonekte nan 10 segonn...");
+                    scheduleReconnect(10000);
+                } else {
+                    console.log("❌ Ou dekonekte nèt (Logged out).");
+                }
+            } else if (connection === 'open') {
+                console.log("\n✅ BOT TRADING KONEKTE SOU WHATSAPP AK SIKSE! 🔥");
+                isPairingCodeRequested = false;
+            }
+        });
+
+        sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('messages.upsert', async ({ messages }) => {
+            const m = messages[0];
+            if (!m.message || m.key.fromMe) return;
+            if (m.key.remoteJid.endsWith('@g.us')) return;
+
+            let text = m.message.conversation || m.message.extendedTextMessage?.text || m.message.imageMessage?.caption || "";
+            const from = m.key.remoteJid;
+            const trimmedText = text.trim();
+
+            const isImage = !!m.message.imageMessage;
+            const isQuotedImage = !!m.message.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage;
+
+            if (!trimmedText && !isImage && !isQuotedImage) return;
+
+            if (!konvesasyonYo.has(from)) {
+                konvesasyonYo.set(from, []);
+            }
+            const istwaItilizatere = konvesasyonYo.get(from);
+
+            // Kòmand /start pou limen trading bot la
+            if (trimmedText.toLowerCase() === "/start") {
+                const existing = tradingSessions.get(from);
+                if (existing?.timer) clearTimeout(existing.timer);
+                tradingSessions.set(from, {
+                    active: true,
+                    waitingConfig: true,
+                    market: null,
+                    timeframe: null,
+                    expiration: null,
+                    expirationMs: 5000,
+                    timer: null
+                });
+                await sock.sendMessage(from, { text: getSetupPromptText(false) }, { quoted: m });
+                return;
+            }
+
+            // Kòmand /change pou chanje mache, timeframe, oswa expiration
+            if (trimmedText.toLowerCase() === "/change") {
+                const existing = tradingSessions.get(from);
+                if (existing?.timer) clearTimeout(existing.timer);
+                tradingSessions.set(from, {
+                    active: true,
+                    waitingConfig: true,
+                    market: existing?.market || null,
+                    timeframe: existing?.timeframe || null,
+                    expiration: existing?.expiration || null,
+                    expirationMs: existing?.expirationMs || 5000,
+                    timer: null
+                });
+                await sock.sendMessage(from, { text: getSetupPromptText(true) }, { quoted: m });
+                return;
+            }
+
+            // Kòmand /stop pou fèmen trading bot la
+            if (trimmedText.toLowerCase() === "/stop") {
+                const existing = tradingSessions.get(from);
+                if (existing?.timer) clearTimeout(existing.timer);
+                tradingSessions.delete(from);
+                await sock.sendMessage(from, { text: "🛑 OFF — Bot la kanpe" }, { quoted: m });
+                return;
+            }
+
+            // Si itilizatè a ap reponn konfigirasyon 1: / 2: / 3:
+            const currentSession = tradingSessions.get(from);
+            if (currentSession && currentSession.waitingConfig) {
+                const parsed = parseConfigMessage(trimmedText);
+                if (!parsed) {
+                    await sock.sendMessage(
+                        from,
+                        {
+                            text:
+                                "Tanpri reponn nan yon sèl mesaj konsa :\n" +
+                                "1: mache a\n" +
+                                "2: timeframe lan\n" +
+                                "3: expiration lan"
+                        },
+                        { quoted: m }
+                    );
+                    return;
+                }
+
+                if (currentSession.timer) clearTimeout(currentSession.timer);
+
+                const updatedSession = {
+                    active: true,
+                    waitingConfig: false,
+                    market: parsed.market,
+                    timeframe: parsed.timeframe,
+                    expiration: parsed.expiration,
+                    expirationMs: parsed.expirationMs,
+                    timer: null
+                };
+                tradingSessions.set(from, updatedSession);
+
                 await sock.sendMessage(
                     from,
                     {
                         text:
-                            "Tanpri reponn nan yon sèl mesaj konsa :\n" +
-                            "1: mache a\n" +
-                            "2: timeframe lan\n" +
-                            "3: expiration lan"
+                            "✅ KONFIGIRASYON ANREJISTRE ✔️\n\n" +
+                            `1. Mache : ${updatedSession.market}\n` +
+                            `2. Timeframe : ${updatedSession.timeframe}\n` +
+                            `3. Expiration : ${updatedSession.expiration}\n\n` +
+                            "⏳ M ap siveye mache a kounye a... M ap voye siyal BUY oswa SELL ba ou lè konfigirasyon an parèt."
                     },
                     { quoted: m }
                 );
+
+                try {
+                    const firstSignal = await generateTradingSignal(updatedSession, istwaItilizatere);
+                    await sock.sendMessage(from, { text: firstSignal }, { quoted: m });
+                    scheduleNextSignalCycle(sock, from, updatedSession, istwaItilizatere, m);
+                } catch (err) {
+                    console.error("❌ Erè lè n ap jenere premye siyal trading lan:", err.message || err);
+                }
                 return;
             }
 
-            if (currentSession.timer) clearTimeout(currentSession.timer);
-
-            const updatedSession = {
-                active: true,
-                waitingConfig: false,
-                market: parsed.market,
-                timeframe: parsed.timeframe,
-                expiration: parsed.expiration,
-                expirationMs: parsed.expirationMs,
-                timer: null
-            };
-            tradingSessions.set(from, updatedSession);
-
-            await sock.sendMessage(
-                from,
-                {
-                    text:
-                        "✅ KONFIGIRASYON ANREJISTRE ✔️\n\n" +
-                        `1. Mache : ${updatedSession.market}\n` +
-                        `2. Timeframe : ${updatedSession.timeframe}\n` +
-                        `3. Expiration : ${updatedSession.expiration}\n\n` +
-                        "⏳ M ap siveye mache a kounye a... M ap voye siyal BUY oswa SELL ba ou lè konfigirasyon an parèt."
-                },
-                { quoted: m }
-            );
-
             try {
-                const firstSignal = await generateTradingSignal(updatedSession, istwaItilizatere);
-                await sock.sendMessage(from, { text: firstSignal }, { quoted: m });
-                scheduleNextSignalCycle(sock, from, updatedSession, istwaItilizatere, m);
+                console.log(`[+] Mesaj resevwa nan men ${from}: ${trimmedText || '[Foto]'}`);
+
+                let imageBuffer = null;
+                let mimeType = '';
+
+                if (isImage) {
+                    imageBuffer = await downloadMediaMessage(m, 'buffer', { }, { reuploadRequest: sock.updateMediaMessage });
+                    mimeType = m.message.imageMessage.mimetype;
+                } else if (isQuotedImage) {
+                    const quotedMsg = { message: m.message.extendedTextMessage.contextInfo.quotedMessage };
+                    imageBuffer = await downloadMediaMessage(quotedMsg, 'buffer', { }, { reuploadRequest: sock.updateMediaMessage });
+                    mimeType = quotedMsg.message.imageMessage.mimetype;
+                }
+
+                const patiMesajKounyeA = [];
+                
+                if (imageBuffer) {
+                    console.log("[+] N ap analize foto a pou Gemini...");
+                    patiMesajKounyeA.push({
+                        inlineData: {
+                            data: imageBuffer.toString("base64"),
+                            mimeType: mimeType
+                        }
+                    });
+                    patiMesajKounyeA.push({ text: text || "Gade foto sa a epi analize l." });
+                } else {
+                    patiMesajKounyeA.push({ text: text });
+                }
+
+                const kontniPoutetGemini = [
+                    ...istwaItilizatere,
+                    { role: 'user', parts: patiMesajKounyeA }
+                ];
+
+                const result = await model.generateContent({ contents: kontniPoutetGemini });
+                let responseText = result.response.text();
+
+                responseText = responseText.replace(/\*/g, '');
+                responseText = responseText.replace(/#/g, '');
+                if (responseText.toLowerCase().startsWith("bonjou") || responseText.toLowerCase().startsWith("salut") || responseText.toLowerCase().startsWith("bonjour")) {
+                     responseText = responseText.replace(/^(Bonjou|Salut|Bonjour).*?\n/i, '').trim(); 
+                }
+
+                const patiPouIstwa = imageBuffer
+                    ? [{ text: `[Imaj ou te bay la] ${text}`.trim() }]
+                    : patiMesajKounyeA;
+                istwaItilizatere.push({ role: 'user', parts: patiPouIstwa });
+                istwaItilizatere.push({ role: 'model', parts: [{ text: responseText }] });
+                if (istwaItilizatere.length > 20) {
+                    istwaItilizatere.splice(0, 2);
+                }
+                
+                await processAndSendMathImages(sock, from, responseText, m);
+
             } catch (err) {
-                console.error("❌ Erè lè n ap jenere premye siyal trading lan:", err.message || err);
+                console.log("❌ Erè Gemini:", err);
+                await sock.sendMessage(from, { text: "Eskize m, mwen rankontre yon ti pwoblèm teknik pandan m ap eseye trete demand sa. Tanpri, eseye ankò." }, { quoted: m });
             }
-            return;
-        }
-
-        try {
-            console.log(`[+] Mesaj resevwa nan men ${from}: ${trimmedText || '[Foto]'}`);
-
-            let imageBuffer = null;
-            let mimeType = '';
-
-            if (isImage) {
-                imageBuffer = await downloadMediaMessage(m, 'buffer', { }, { reuploadRequest: sock.updateMediaMessage });
-                mimeType = m.message.imageMessage.mimetype;
-            } else if (isQuotedImage) {
-                const quotedMsg = { message: m.message.extendedTextMessage.contextInfo.quotedMessage };
-                imageBuffer = await downloadMediaMessage(quotedMsg, 'buffer', { }, { reuploadRequest: sock.updateMediaMessage });
-                mimeType = quotedMsg.message.imageMessage.mimetype;
-            }
-
-            const patiMesajKounyeA = [];
-            
-            if (imageBuffer) {
-                console.log("[+] N ap analize foto a pou Gemini...");
-                patiMesajKounyeA.push({
-                    inlineData: {
-                        data: imageBuffer.toString("base64"),
-                        mimeType: mimeType
-                    }
-                });
-                patiMesajKounyeA.push({ text: text || "Gade foto sa a epi analize l." });
-            } else {
-                patiMesajKounyeA.push({ text: text });
-            }
-
-            const kontniPoutetGemini = [
-                ...istwaItilizatere,
-                { role: 'user', parts: patiMesajKounyeA }
-            ];
-
-            const result = await model.generateContent({ contents: kontniPoutetGemini });
-            let responseText = result.response.text();
-
-            responseText = responseText.replace(/\*/g, '');
-            responseText = responseText.replace(/#/g, '');
-            if (responseText.toLowerCase().startsWith("bonjou") || responseText.toLowerCase().startsWith("salut") || responseText.toLowerCase().startsWith("bonjour")) {
-                 responseText = responseText.replace(/^(Bonjou|Salut|Bonjour).*?\n/i, '').trim(); 
-            }
-
-            const patiPouIstwa = imageBuffer
-                ? [{ text: `[Imaj ou te bay la] ${text}`.trim() }]
-                : patiMesajKounyeA;
-            istwaItilizatere.push({ role: 'user', parts: patiPouIstwa });
-            istwaItilizatere.push({ role: 'model', parts: [{ text: responseText }] });
-            if (istwaItilizatere.length > 20) {
-                istwaItilizatere.splice(0, 2);
-            }
-            
-            await processAndSendMathImages(sock, from, responseText, m);
-
-        } catch (err) {
-            console.log("❌ Erè Gemini:", err);
-            await sock.sendMessage(from, { text: "Eskize m, mwen rankontre yon ti pwoblèm teknik pandan m ap eseye trete demand sa. Tanpri, eseye ankò." }, { quoted: m });
-        }
-    });
+        });
+    } catch (err) {
+        console.log("❌ Erè grav nan startBot:", err.message || err);
+        scheduleReconnect(10000);
+    } finally {
+        isStartingBot = false;
+    }
 }
 
 const PORT = process.env.PORT || 10000;
